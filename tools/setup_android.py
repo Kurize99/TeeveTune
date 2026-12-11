@@ -1,4 +1,5 @@
 import os
+
 PK = 'android/app/src/main/java/com/teeve/teevetune/'
 os.makedirs(PK, exist_ok=True)
 
@@ -48,9 +49,13 @@ public class MusicPlugin extends Plugin {
 
   @PluginMethod
   public void scan(PluginCall c) {
-    if (getPermissionState(main()) != PermissionState.GRANTED) {
-      String[] al = Build.VERSION.SDK_INT >= 33 ? new String[]{"audio", "notif"} : new String[]{"storage"};
-      requestPermissionForAliases(al, c, "afterPerm");
+    boolean needMain = getPermissionState(main()) != PermissionState.GRANTED;
+    boolean needNotif = Build.VERSION.SDK_INT >= 33 && getPermissionState("notif") != PermissionState.GRANTED;
+    if (needMain || needNotif) {
+      ArrayList<String> al = new ArrayList<String>();
+      if (needMain) al.add(main());
+      if (needNotif) al.add("notif");
+      requestPermissionForAliases(al.toArray(new String[0]), c, "afterPerm");
     } else run(c);
   }
 
@@ -96,16 +101,20 @@ public class MusicPlugin extends Plugin {
     try {
       JSArray it = c.getArray("items");
       ArrayList<String[]> l = new ArrayList<String[]>();
-      for (int k = 0; k < it.length(); k++) {
-        JSONObject o = it.getJSONObject(k);
-        l.add(new String[]{o.getString("i"), o.getString("p"), o.getString("n")});
+      if (it != null) {
+        for (int k = 0; k < it.length(); k++) {
+          JSONObject o = it.getJSONObject(k);
+          l.add(new String[]{o.getString("i"), o.getString("p"), o.getString("n")});
+        }
       }
       MusicService.Q = l;
       MusicService.IDX = c.getInt("idx", 0);
       MusicService.SHUF = c.getBoolean("shuf", false);
       MusicService.LOOP = c.getInt("loop", 0);
-      ContextCompat.startForegroundService(getContext(),
-        new Intent(getContext(), MusicService.class).setAction("Q"));
+      if (!l.isEmpty()) {
+        ContextCompat.startForegroundService(getContext(),
+          new Intent(getContext(), MusicService.class).setAction("Q"));
+      }
       c.resolve();
     } catch (Exception e) { c.reject(String.valueOf(e)); }
   }
@@ -243,13 +252,20 @@ public class MusicService extends Service implements AudioManager.OnAudioFocusCh
     I = this;
     String a = in == null ? null : in.getAction();
     if ("Q".equals(a)) {
-      q = Q; idx = IDX; want = true; lostT = false;
+      q = new ArrayList<String[]>(Q);
+      idx = IDX;
+      want = true;
+      lostT = false;
+      if (q.isEmpty()) { stopSelf(); return START_NOT_STICKY; }
       fg(notif(true));
       load(idx);
     } else if (a != null) {
+      if (q.isEmpty() && !Q.isEmpty()) { q = new ArrayList<String[]>(Q); idx = IDX; }
+      if (q.isEmpty()) { stopSelf(); return START_NOT_STICKY; }
       handle(a, 0);
+    } else if (q.isEmpty()) {
+      stopSelf();
     }
-    if (q.isEmpty()) stopSelf();
     return START_NOT_STICKY;
   }
 
@@ -260,7 +276,6 @@ public class MusicService extends Service implements AudioManager.OnAudioFocusCh
   boolean isPl() { try { return mp != null && prepared && mp.isPlaying(); } catch (Exception e) { return false; } }
   boolean on() { return want && !lostT; }
 
-  /* ---- control ---- */
   void handle(String c, long v) {
     try {
       if (c.equals("play")) { if (!on()) resume(); }
@@ -384,7 +399,6 @@ public class MusicService extends Service implements AudioManager.OnAudioFocusCh
     } catch (Exception e) {}
   }
 
-  /* ---- ecualizador (Equalizer del sistema; las bandas de la interfaz se interpolan) ---- */
   void mkEq() {
     try { eq = new Equalizer(0, mp.getAudioSessionId()); eq.setEnabled(true); applyEq(); }
     catch (Throwable t) { eq = null; }
@@ -418,7 +432,6 @@ public class MusicService extends Service implements AudioManager.OnAudioFocusCh
     } catch (Throwable t) {}
   }
 
-  /* ---- estado, sesion y notificacion ---- */
   JSObject snap() {
     JSObject o = new JSObject();
     try {
@@ -457,8 +470,10 @@ public class MusicService extends Service implements AudioManager.OnAudioFocusCh
   }
 
   void fg(Notification n) {
-    if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-    else startForeground(1, n);
+    try {
+      if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+      else startForeground(1, n);
+    } catch (Exception e) {}
   }
 
   void upd() {
@@ -466,7 +481,9 @@ public class MusicService extends Service implements AudioManager.OnAudioFocusCh
     long pos = 0, dur = 0;
     try { if (prepared) { pos = mp.getCurrentPosition(); dur = mp.getDuration(); } } catch (Exception e) {}
     boolean p = on();
-    ms.setMetadata(new MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, q.get(idx)[2])
+    ms.setMetadata(new MediaMetadata.Builder()
+      .putString(MediaMetadata.METADATA_KEY_TITLE, q.get(idx)[2])
+      .putString(MediaMetadata.METADATA_KEY_ARTIST, "TeeveTune")
       .putLong(MediaMetadata.METADATA_KEY_DURATION, dur).build());
     ms.setPlaybackState(new PlaybackState.Builder()
       .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE
@@ -476,7 +493,7 @@ public class MusicService extends Service implements AudioManager.OnAudioFocusCh
     if (want) fg(n);
     else {
       if (Build.VERSION.SDK_INT >= 24) stopForeground(Service.STOP_FOREGROUND_DETACH); else stopForeground(false);
-      nm.notify(1, n);
+      try { nm.notify(1, n); } catch (Exception e) {}
     }
   }
 
@@ -492,7 +509,6 @@ public class MusicService extends Service implements AudioManager.OnAudioFocusCh
   }
 }
 
-/* Historial y tiempo escuchado se guardan aqui aunque la pantalla este apagada; la app los recoge despues. */
 class Stats {
   static final Object L = new Object();
   static JSONArray h = new JSONArray();
@@ -535,7 +551,10 @@ class Stats {
     synchronized (L) {
       load(c);
       JSObject r = new JSObject();
-      try { r.put("h", h); r.put("d", d); } catch (Exception e) {}
+      try {
+        r.put("h", new JSONArray(h.toString()));
+        r.put("d", new JSONObject(d.toString()));
+      } catch (Exception e) {}
       h = new JSONArray();
       d = new JSONObject();
       c.getSharedPreferences("tt", 0).edit().putString("h", "[]").putString("d", "{}").apply();
@@ -551,11 +570,18 @@ open(PK + 'MusicService.java', 'w').write(SERVICE)
 
 m = 'android/app/src/main/AndroidManifest.xml'
 s = open(m).read()
-perms = ''.join('    <uses-permission android:name="android.permission.%s"/>\n' % p for p in
-  ['READ_MEDIA_AUDIO', 'POST_NOTIFICATIONS', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MEDIA_PLAYBACK', 'WAKE_LOCK'])
-perms += '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>\n'
-if 'MusicService' not in s:
-    s = s.replace('<application', perms + '    <application', 1)
-    s = s.replace('</application>', '        <service android:name=".MusicService" android:exported="false" android:foregroundServiceType="mediaPlayback"/>\n    </application>', 1)
-    open(m, 'w').write(s)
+wanted = [
+  '    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO"/>',
+  '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>',
+  '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>',
+  '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>',
+  '    <uses-permission android:name="android.permission.WAKE_LOCK"/>',
+  '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>',
+]
+missing = [p for p in wanted if p not in s]
+if missing and '<application' in s:
+  s = s.replace('<application', '\n'.join(missing) + '\n    <application', 1)
+if 'MusicService' not in s and '</application>' in s:
+  s = s.replace('</application>', '        <service android:name=".MusicService" android:exported="false" android:foregroundServiceType="mediaPlayback"/>\n    </application>', 1)
+open(m, 'w').write(s)
 print('Android nativo listo')
