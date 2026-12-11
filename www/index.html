@@ -169,11 +169,3 @@ $('#sk').oninput=e=>{A.currentTime=e.target.value/1000*(cur.dur||A.duration)};
 $('#lb').onclick=()=>{P.classList.toggle('lo');$('#lb').classList.toggle('on');li=-1;lyU()};$('#eqb').onclick=eqM;
 (async()=>{const m=await tx('k','readonly',s=>s.get('m'));if(m)Object.assign(S,m,{set:{...S.set,...m.set}});S.songs=await all();theme();render();eqN();if(Mu){Mu.state().then(onSt);dr();Mu.addListener('st',onSt);setInterval(()=>{if(!document.hidden&&!A.paused){A._t+=.25;seek();lyU()}},250);setInterval(()=>{if(!document.hidden)dr()},30000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){dr();Mu.state().then(onSt)}})}scan();lvl()})();
 </script></body></html>
-```[cite: 1]
-
-### Key Changes Made
-* Added `msState(playing)` to keep `navigator.mediaSession.playbackState` (`'playing'` / `'paused'`) synchronized in `A.onplay`, `A.onpause`, `play()`, and `onSt(e)`[cite: 1].
-* Updated `meta()` so track changes in native mode (`Mu`) and artwork updates in `edit()` refresh `MediaMetadata` and `previoustrack`/`nexttrack` handlers[cite: 1].
-* Updated `lvl()` so initializing `S.set.lv` calls `sv()` immediately, and updated `snd(k)` to `await uc.resume()` when suspended before scheduling tones[cite: 1].
-
-For the lock-screen media notification itself, remember that when `Mu` is active, your native `Music` plugin still needs to drive the foreground/media notification and `MediaSession`—if you share your native plugin code, I can check that side too[cite: 1].
