@@ -16,6 +16,11 @@ public class MainActivity extends BridgeActivity {
 
 PLUGIN = r'''package com.teeve.teevetune;
 import android.Manifest;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.os.Build;
@@ -64,6 +69,11 @@ public class MusicPlugin extends Plugin {
     if (getPermissionState(main()) == PermissionState.GRANTED) run(c); else c.reject("denied");
   }
 
+  @PermissionCallback
+  private void afterNotifPerm(PluginCall c) {
+    startQueue(c);
+  }
+
   private void run(final PluginCall c) {
     new Thread(new Runnable() { public void run() {
       try {
@@ -98,6 +108,14 @@ public class MusicPlugin extends Plugin {
 
   @PluginMethod
   public void queue(PluginCall c) {
+    if (Build.VERSION.SDK_INT >= 33 && getPermissionState("notif") != PermissionState.GRANTED) {
+      requestPermissionForAlias("notif", c, "afterNotifPerm");
+      return;
+    }
+    startQueue(c);
+  }
+
+  private void startQueue(PluginCall c) {
     try {
       JSArray it = c.getArray("items");
       ArrayList<String[]> l = new ArrayList<String[]>();
@@ -117,6 +135,35 @@ public class MusicPlugin extends Plugin {
       }
       c.resolve();
     } catch (Exception e) { c.reject(String.valueOf(e)); }
+  }
+
+  @PluginMethod
+  public void notifyLevel(PluginCall c) {
+    try {
+      int lv = c.getInt("lv", 1);
+      Context ctx = getContext();
+      NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+      String ch = "levels";
+      if (Build.VERSION.SDK_INT >= 26) {
+        NotificationChannel nc = new NotificationChannel(ch, "Logros y Nivel", NotificationManager.IMPORTANCE_HIGH);
+        nc.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        nm.createNotificationChannel(nc);
+      }
+      Notification.Builder b = Build.VERSION.SDK_INT >= 26
+        ? new Notification.Builder(ctx, ch)
+        : new Notification.Builder(ctx);
+      Intent li = ctx.getPackageManager().getLaunchIntentForPackage(ctx.getPackageName());
+      b.setSmallIcon(android.R.drawable.btn_star_big_on)
+        .setContentTitle("¡Subiste al nivel " + lv + "!")
+        .setContentText("Sigue escuchando música en TeeveTune")
+        .setVisibility(Notification.VISIBILITY_PUBLIC)
+        .setAutoCancel(true);
+      if (li != null) {
+        b.setContentIntent(PendingIntent.getActivity(ctx, 10, li, PendingIntent.FLAG_IMMUTABLE));
+      }
+      nm.notify(2, b.build());
+    } catch (Exception e) {}
+    c.resolve();
   }
 
   @PluginMethod
@@ -204,7 +251,7 @@ public class MusicService extends Service implements AudioManager.OnAudioFocusCh
   static volatile double[] EQ = null;
   static final int[] F5 = {60, 230, 910, 3600, 14000};
   static final int[] F10 = {31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000};
-  static final String CH = "music";
+  static final String CH = "music_v2";
 
   Handler h = new Handler(Looper.getMainLooper());
   ArrayList<String[]> q = new ArrayList<String[]>();
@@ -231,9 +278,15 @@ public class MusicService extends Service implements AudioManager.OnAudioFocusCh
     I = this;
     nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
     am = (AudioManager) getSystemService(AUDIO_SERVICE);
-    if (Build.VERSION.SDK_INT >= 26)
-      nm.createNotificationChannel(new NotificationChannel(CH, "Reproductor", NotificationManager.IMPORTANCE_LOW));
+    if (Build.VERSION.SDK_INT >= 26) {
+      NotificationChannel nc = new NotificationChannel(CH, "Reproductor", NotificationManager.IMPORTANCE_DEFAULT);
+      nc.setSound(null, null);
+      nc.enableVibration(false);
+      nc.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+      nm.createNotificationChannel(nc);
+    }
     ms = new MediaSession(this, "TeeveTune");
+    ms.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
     ms.setCallback(new MediaSession.Callback() {
       @Override public void onPlay() { handle("play", 0); }
       @Override public void onPause() { handle("pause", 0); }
@@ -459,8 +512,14 @@ public class MusicService extends Service implements AudioManager.OnAudioFocusCh
     String t = q.isEmpty() || idx >= q.size() ? "TeeveTune" : q.get(idx)[2];
     Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CH) : new Notification.Builder(this);
     Intent li = getPackageManager().getLaunchIntentForPackage(getPackageName());
-    b.setSmallIcon(android.R.drawable.ic_media_play).setContentTitle(t).setContentText("TeeveTune")
-      .setOngoing(p).setShowWhen(false).setOnlyAlertOnce(true)
+    b.setSmallIcon(android.R.drawable.ic_media_play)
+      .setContentTitle(t)
+      .setContentText("TeeveTune")
+      .setCategory(Notification.CATEGORY_TRANSPORT)
+      .setVisibility(Notification.VISIBILITY_PUBLIC)
+      .setOngoing(p)
+      .setShowWhen(false)
+      .setOnlyAlertOnce(true)
       .addAction(act(android.R.drawable.ic_media_previous, "Anterior", "prev", 1))
       .addAction(act(p ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play, p ? "Pausa" : "Reproducir", "toggle", 2))
       .addAction(act(android.R.drawable.ic_media_next, "Siguiente", "next", 3))
